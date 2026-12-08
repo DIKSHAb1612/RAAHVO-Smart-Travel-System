@@ -38,35 +38,6 @@ public class BudgetCalculator {
         public double userBudget;
         public double balanceOrDeficit;
         public boolean isSurplus;
-
-        /**
-         * Renders a clean terminal cost breakdown table
-         */
-        public void printFormattedReport() {
-            ConsoleUI.printSectionHeader("DETAILED BUDGET & EXPENSE BREAKDOWN");
-            System.out.printf("  %-38s : ₹%10.2f\n", "1. Transportation Base Fare", transportBase);
-            System.out.printf("  %-38s : ₹%10.2f\n", "   Transport GST (5%%)", transportGst);
-            System.out.printf("  %-38s : ₹%10.2f\n", "2. Accommodation Total Stay", hotelBase);
-            System.out.printf("  %-38s : ₹%10.2f\n", "   Hotel Hospitality GST (12%%)", hotelGst);
-            System.out.printf("  %-38s : ₹%10.2f\n", "3. Sightseeing & Attraction Fees", sightseeingTotal);
-            System.out.printf("  %-38s : ₹%10.2f\n", "4. Estimated Meals & Local Commute", estimatedMealsAndLocalCommute);
-            ConsoleUI.printHorizontalLine(60, '-');
-            System.out.printf("  %-38s : ₹%10.2f\n", "SUBTOTAL (Base Expenses)", subtotal);
-            System.out.printf("  %-38s : ₹%10.2f\n", "TOTAL TAXES & CESS", totalTaxes);
-            ConsoleUI.printHorizontalLine(60, '=');
-            System.out.printf("  " + ConsoleUI.BOLD + "%-38s : ₹%10.2f" + ConsoleUI.RESET + "\n", "ESTIMATED GRAND TOTAL", grandTotal);
-            System.out.printf("  %-38s : ₹%10.2f\n", "USER ALLOCATED BUDGET", userBudget);
-            ConsoleUI.printHorizontalLine(60, '-');
-
-            if (isSurplus) {
-                System.out.printf("  " + ConsoleUI.GREEN + ConsoleUI.BOLD + "%-38s : +₹%10.2f (Surplus)" + ConsoleUI.RESET + "\n",
-                        "BUDGET STATUS", balanceOrDeficit);
-            } else {
-                System.out.printf("  " + ConsoleUI.RED + ConsoleUI.BOLD + "%-38s : -₹%10.2f (DEFICIT)" + ConsoleUI.RESET + "\n",
-                        "BUDGET STATUS", Math.abs(balanceOrDeficit));
-            }
-            ConsoleUI.printHorizontalLine(60, '-');
-        }
     }
 
     /**

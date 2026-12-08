@@ -1,15 +1,10 @@
 package com.raahvo.member3;
 
-import com.raahvo.common.DatabaseConnection;
 import com.raahvo.common.InMemoryDatabase;
 import com.raahvo.exception.CustomException;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * ============================================================================
@@ -20,15 +15,12 @@ import java.util.Optional;
  * Course Concepts:
  * - Collections (HashMap for fast O(1) coupon code lookup)
  * - Custom Exceptions (INVALID_COUPON, COUPON_EXPIRED, MIN_AMOUNT_NOT_MET)
- * - JDBC (PreparedStatement for saving newly generated coupons)
  */
 public class CouponService {
     private final InMemoryDatabase inMemoryDb;
-    private final DatabaseConnection dbConn;
 
     public CouponService() {
         this.inMemoryDb = InMemoryDatabase.getInstance();
-        this.dbConn = DatabaseConnection.getInstance();
     }
 
     /**
@@ -42,12 +34,6 @@ public class CouponService {
             }
         }
         return activeCoupons;
-    }
-
-    public Optional<Coupon> findCoupon(String code) {
-        if (code == null) return Optional.empty();
-        Coupon c = inMemoryDb.coupons.get(code.trim().toUpperCase());
-        return (c != null && c.isActive()) ? Optional.of(c) : Optional.empty();
     }
 
     /**
@@ -75,26 +61,5 @@ public class CouponService {
         }
 
         return coupon.calculateDiscount(bookingTotal);
-    }
-
-    /**
-     * Administrative Operation: Creates a new promo code with database sync
-     */
-    public void addCoupon(Coupon coupon) {
-        inMemoryDb.coupons.put(coupon.getCode(), coupon);
-        if (dbConn.isSqlServerConnected()) {
-            String sql = "INSERT INTO Coupons (code, discount_percentage, max_discount, min_booking_amount, valid_until, is_active) VALUES (?, ?, ?, ?, ?, 1);";
-            try (Connection conn = dbConn.getConnection();
-                 PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setString(1, coupon.getCode());
-                stmt.setDouble(2, coupon.getDiscountPercentage());
-                stmt.setDouble(3, coupon.getMaxDiscount());
-                stmt.setDouble(4, coupon.getMinBookingAmount());
-                stmt.setDate(5, java.sql.Date.valueOf(coupon.getValidUntil()));
-                stmt.executeUpdate();
-            } catch (SQLException e) {
-                System.err.println("Database sync warning: " + e.getMessage());
-            }
-        }
     }
 }
