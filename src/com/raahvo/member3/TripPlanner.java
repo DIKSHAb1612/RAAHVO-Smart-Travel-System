@@ -250,4 +250,59 @@ public class TripPlanner {
         }
         ConsoleUI.printHorizontalLine(84, '-');
     }
+
+    /**
+     * Course Concept: PriorityQueue & Custom Multi-Factor Comparator
+     * Dynamically ranks travel packages closest to user's total budget,
+     * giving highest priority to packages that stay within budget.
+     */
+    public List<TravelPackage> recommendPackagesForBudget(int destinationId, int travellers, double totalBudget) {
+        PriorityQueue<TravelPackage> rankingQueue = new PriorityQueue<>((p1, p2) -> {
+            double cost1 = p1.calculateTotalCost(travellers);
+            double cost2 = p2.calculateTotalCost(travellers);
+            boolean fit1 = cost1 <= totalBudget;
+            boolean fit2 = cost2 <= totalBudget;
+            if (fit1 && !fit2) return -1;
+            if (!fit1 && fit2) return 1;
+            return Double.compare(Math.abs(totalBudget - cost1), Math.abs(totalBudget - cost2));
+        });
+
+        for (TravelPackage pkg : inMemoryDb.packages) {
+            if (pkg.getDestinationId() == destinationId) {
+                rankingQueue.offer(pkg);
+            }
+        }
+
+        List<TravelPackage> rankedList = new ArrayList<>();
+        while (!rankingQueue.isEmpty()) {
+            rankedList.add(rankingQueue.poll());
+        }
+        return rankedList;
+    }
+
+    /**
+     * Displays PriorityQueue-ranked packages with budget fit indicators.
+     */
+    public void displayRankedPackagesForBudget(int destinationId, int travellers, double totalBudget) {
+        List<TravelPackage> ranked = recommendPackagesForBudget(destinationId, travellers, totalBudget);
+        if (ranked.isEmpty()) {
+            ConsoleUI.printWarning("No curated packages found for this destination.");
+            return;
+        }
+
+        ConsoleUI.printSectionHeader("BEST-FIT PACKAGES RANKED BY PRIORITY QUEUE (Budget: ₹" + String.format("%.2f", totalBudget) + ")");
+        System.out.printf("%-4s | %-30s | %-8s | %-6s | %-12s | %s\n", "ID", "Package Name", "Tier", "Days", "Total Cost", "Budget Status");
+        ConsoleUI.printHorizontalLine(92, '-');
+
+        for (TravelPackage p : ranked) {
+            double total = p.calculateTotalCost(travellers);
+            boolean fits = total <= totalBudget;
+            String badge = fits
+                    ? ConsoleUI.GREEN + "FITS BUDGET" + ConsoleUI.RESET
+                    : ConsoleUI.YELLOW + "OVER BY ₹" + String.format("%.0f", total - totalBudget) + ConsoleUI.RESET;
+            System.out.printf("%-4d | %-30s | %-8s | %-6d | ₹%-11.2f | %s\n",
+                    p.getPackageId(), p.getPackageName(), p.getTier(), p.getDurationDays(), total, badge);
+        }
+        ConsoleUI.printHorizontalLine(92, '-');
+    }
 }
