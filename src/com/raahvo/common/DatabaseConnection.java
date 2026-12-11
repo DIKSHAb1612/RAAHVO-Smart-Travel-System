@@ -61,6 +61,9 @@ public class DatabaseConnection {
     private void loadConfiguration() {
         properties = new Properties();
         File configFile = new File("config/db.properties");
+        if (!configFile.exists()) {
+            configFile = new File("../config/db.properties");
+        }
         if (configFile.exists()) {
             try (FileInputStream fis = new FileInputStream(configFile)) {
                 properties.load(fis);
@@ -85,7 +88,7 @@ public class DatabaseConnection {
         String defaultDriver = url.toLowerCase().contains("mysql") ? "com.mysql.cj.jdbc.Driver" : "com.microsoft.sqlserver.jdbc.SQLServerDriver";
         String driver = properties.getProperty("db.driver", defaultDriver);
         String user = properties.getProperty("db.user", "root");
-        String pass = properties.getProperty("db.password", "");
+        String pass = properties.getProperty("db.password", "dikshA_B1612");
 
         try {
             // Load JDBC Driver (MySQL or SQL Server)
@@ -214,16 +217,17 @@ public class DatabaseConnection {
         System.out.println("  Configured User   : " + properties.getProperty("db.user", "root"));
         ConsoleUI.printHorizontalLine(78, '-');
 
-        if (isSqlServerConnected && connection != null) {
+        Connection conn = isSqlServerConnected() ? getConnection() : null;
+        if (conn != null) {
             try {
-                boolean isValid = connection.isValid(3);
+                boolean isValid = conn.isValid(3);
                 if (isValid) {
                     ConsoleUI.printSuccess("STATUS: LIVE " + dbType.toUpperCase() + " CONNECTION IS ACTIVE!");
                     System.out.println("  Database Name     : RAAHVO_DB");
                     System.out.println("  Connection State  : Connected (Ready for PreparedStatement & Transactions)");
                     
                     // Quick count query to prove connectivity
-                    try (java.sql.Statement stmt = connection.createStatement();
+                    try (java.sql.Statement stmt = conn.createStatement();
                          java.sql.ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM Destinations")) {
                         if (rs.next()) {
                             System.out.println("  Verified Records  : " + rs.getInt(1) + " Destinations loaded live from " + dbType + ".");

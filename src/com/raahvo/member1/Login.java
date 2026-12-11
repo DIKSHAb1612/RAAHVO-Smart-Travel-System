@@ -49,6 +49,7 @@ public class Login implements Authentication {
             throw new AuthenticationException("Email and password credentials cannot be null.");
         }
         String normalizedEmail = email.trim().toLowerCase();
+        String normalizedPassword = password.trim();
 
         // Security Check: Lock account if 5 consecutive failed attempts are reached
         int attempts = failedAttempts.getOrDefault(normalizedEmail, 0);
@@ -58,13 +59,13 @@ public class Login implements Authentication {
 
         User matchedUser = null;
 
-        // Mode 1: Query Microsoft SQL Server via JDBC PreparedStatement
+        // Mode 1: Query Database via JDBC PreparedStatement
         if (dbConn.isSqlServerConnected()) {
             String sql = "SELECT user_id, name, email, phone, password_hash, role FROM Users WHERE LOWER(email) = ? AND password_hash = ?;";
             try (Connection conn = dbConn.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
                 stmt.setString(1, normalizedEmail);
-                stmt.setString(2, password);
+                stmt.setString(2, normalizedPassword);
                 try (ResultSet rs = stmt.executeQuery()) {
                     if (rs.next()) {
                         int id = rs.getInt("user_id");
@@ -73,9 +74,9 @@ public class Login implements Authentication {
                         String phone = rs.getString("phone");
                         // Instantiate appropriate subclass based on role
                         if ("ADMIN".equalsIgnoreCase(role)) {
-                            matchedUser = new Admin(id, name, normalizedEmail, phone, password, "Operations", 5);
+                            matchedUser = new Admin(id, name, normalizedEmail, phone, normalizedPassword, "Operations", 5);
                         } else {
-                            matchedUser = new User(id, name, normalizedEmail, phone, password, role);
+                            matchedUser = new User(id, name, normalizedEmail, phone, normalizedPassword, role);
                         }
                     }
                 }
@@ -87,7 +88,7 @@ public class Login implements Authentication {
         // Mode 2: Fallback to synchronized In-Memory Store
         if (matchedUser == null) {
             for (User u : inMemoryDb.users.values()) {
-                if (u.getEmail().equalsIgnoreCase(normalizedEmail) && u.getPasswordHash().equals(password)) {
+                if (u.getEmail().equalsIgnoreCase(normalizedEmail) && u.getPasswordHash().equals(normalizedPassword)) {
                     matchedUser = u;
                     break;
                 }
