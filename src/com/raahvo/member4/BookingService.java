@@ -4,7 +4,6 @@ import com.raahvo.common.ConsoleUI;
 import com.raahvo.common.DatabaseConnection;
 import com.raahvo.common.InMemoryDatabase;
 import com.raahvo.exception.CustomException;
-import com.raahvo.exception.InvalidBookingException;
 import com.raahvo.member2.TransportService;
 
 import java.sql.Connection;
@@ -24,13 +23,9 @@ import java.util.*;
  * - JDBC Transactions (ACID properties, commit, rollback)
  * - Multithreading Synchronization (synchronized reservation execution)
  * - Unique Random PNR Generation (String manipulation)
- * - Custom Exceptions (InvalidBookingException, CustomException)
+ * - Collections: TreeMap for chronological booking timeline
+ * - Custom Exceptions (CustomException)
  * - Batch Processing (PreparedStatement.addBatch() & executeBatch())
- * 
- * Purpose:
- * Coordinates the full reservation workflow: validates passengers, checks dates,
- * generates unique PNRs, locks seat/room inventories, and commits multi-table
- * records into Microsoft SQL Server inside an atomic transaction.
  */
 public class BookingService {
     private final InMemoryDatabase inMemoryDb;
@@ -83,13 +78,13 @@ public class BookingService {
 
         // Step 1: Business validation
         if (travelDate == null || travelDate.isBefore(LocalDate.now())) {
-            throw new InvalidBookingException("Travel date cannot be in the past.");
+            throw new CustomException("BOOKING_INVALID", "Travel date cannot be in the past.");
         }
         if (passengers == null || passengers.isEmpty()) {
-            throw new InvalidBookingException("At least one passenger must be registered.");
+            throw new CustomException("BOOKING_INVALID", "At least one passenger must be registered.");
         }
         if (totalAmount <= 0) {
-            throw new InvalidBookingException("Total booking amount must be greater than zero.");
+            throw new CustomException("BOOKING_INVALID", "Total booking amount must be greater than zero.");
         }
 
         double finalPayable = Math.max(0, totalAmount - discountAmount);
@@ -100,6 +95,7 @@ public class BookingService {
         if (destinationName != null) booking.setDestinationName(destinationName);
         if (transportSummary != null) booking.setTransportSummary(transportSummary);
         if (hotelSummary != null) booking.setHotelSummary(hotelSummary);
+        if (transportIdToLock != null) booking.setTransportIdToRelease(transportIdToLock);
 
         for (Passenger p : passengers) {
             p.setBookingId(bookingId);
@@ -169,7 +165,7 @@ public class BookingService {
 
                 // Transaction Success: Commit all changes atomically
                 dbConn.commit();
-                ConsoleUI.printSuccess("Booking and payment successfully committed to SQL Server Database!");
+                ConsoleUI.printSuccess("Booking and payment successfully committed to Database!");
 
             } catch (SQLException e) {
                 // Transaction Failure: Roll back all operations to preserve database consistency!
@@ -230,7 +226,18 @@ public class BookingService {
         Cancellation cancellation = new Cancellation(cancelId, booking.getBookingId(), reason, cancellationCharge, refundAmount);
         inMemoryDb.cancellations.add(cancellation);
 
-        // Update SQL Server database record
+        // Release transport seats back to inventory & promote FIFO waitlist if applicable
+        if (booking.getTransportIdToRelease() != null && !booking.getPassengers().isEmpty()) {
+            int tId = booking.getTransportIdToRelease();
+            transportService.releaseSeats(tId, booking.getPassengers().size());
+            TransportService.WaitlistEntry promoted = transportService.promoteNextFromWaitlist(tId);
+            if (promoted != null) {
+                ConsoleUI.printHighlight("WAITLIST AUTO-PROMOTION: " + promoted.customerName
+                        + " (" + promoted.requestedSeats + " seat(s)) moved from FIFO Queue to CONFIRMED!");
+            }
+        }
+
+        // Update database record
         if (dbConn.isSqlServerConnected()) {
             String sql = "UPDATE Bookings SET status = 'CANCELLED' WHERE booking_pnr = ?;";
             try (Connection conn = dbConn.getConnection();
@@ -259,7 +266,7 @@ public class BookingService {
     }
 
     /**
-     * Renders a clean formatted table of user bookings
+     * Renders both tabular booking history and TreeMap chronological travel timeline.
      */
     public void displayUserBookingHistory(int userId) {
         List<Booking> bookings = getUserBookings(userId);
@@ -269,24 +276,28 @@ public class BookingService {
         }
 
         ConsoleUI.printSectionHeader("YOUR COMPLETE BOOKING HISTORY (" + bookings.size() + " RESERVATIONS)");
-        System.out.printf("%-18s | %-12s | %-12s | %-10s | %-12s | %-8s\n",
+        System.out.printf("%-18s | %-18s | %-12s | %-10s | %-12s | %-6s\n",
                 "PNR", "Type", "Travel Date", "Amount", "Status", "Pax");
-        ConsoleUI.printHorizontalLine(84, '-');
+        ConsoleUI.printHorizontalLine(88, '-');
 
         for (Booking b : bookings) {
             String statusColor = "CONFIRMED".equalsIgnoreCase(b.getStatus()) ? ConsoleUI.GREEN
                     : ("CANCELLED".equalsIgnoreCase(b.getStatus()) ? ConsoleUI.RED : ConsoleUI.YELLOW);
 
-            System.out.printf("%-18s | %-12s | %-12s | ₹%-9.2f | " + statusColor + "%-12s" + ConsoleUI.RESET + " | %-8d\n",
+            System.out.printf("%-18s | %-18s | %-12s | ₹%-9.2f | " + statusColor + "%-12s" + ConsoleUI.RESET + " | %-6d\n",
                     b.getBookingPnr(), b.getBookingType(), b.getTravelDate(), b.getFinalPayable(), b.getStatus(), b.getPassengers().size());
         }
-        ConsoleUI.printHorizontalLine(84, '-');
-    }
+        ConsoleUI.printHorizontalLine(88, '-');
 
-    /**
-     * Retrieves all bookings across the platform for Admin audits
-     */
-    public List<Booking> getAllPlatformBookings() {
-        return new ArrayList<>(inMemoryDb.bookingsByPnr.values());
+        // Chronological Timeline sorted automatically by LocalDate keys in TreeMap
+        Map<LocalDate, List<Booking>> timeline = getBookingsGroupedByDate(userId);
+        System.out.println(ConsoleUI.CYAN + ConsoleUI.BOLD + "\n  CHRONOLOGICAL TRAVEL TIMELINE (TreeMap Ordered):" + ConsoleUI.RESET);
+        for (Map.Entry<LocalDate, List<Booking>> entry : timeline.entrySet()) {
+            System.out.println("  " + ConsoleUI.BOLD + entry.getKey() + ConsoleUI.RESET);
+            for (Booking b : entry.getValue()) {
+                System.out.printf("     -> [%s] %s | Net: ₹%.2f | Status: %s\n",
+                        b.getBookingPnr(), b.getBookingType(), b.getFinalPayable(), b.getStatus());
+            }
+        }
     }
 }

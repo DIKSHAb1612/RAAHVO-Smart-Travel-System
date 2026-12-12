@@ -36,6 +36,7 @@ public class Booking {
     private String destinationName = "Multiple / Custom Itinerary";
     private String transportSummary = "Not Specified";
     private String hotelSummary = "Not Specified";
+    private Integer transportIdToRelease = null;
 
     public Booking(int bookingId, String bookingPnr, int userId, String bookingType,
                    LocalDate travelDate, double totalAmount, double discountAmount,
@@ -131,6 +132,14 @@ public class Booking {
 
     public void setHotelSummary(String hotelSummary) {
         this.hotelSummary = hotelSummary;
+    }
+
+    public Integer getTransportIdToRelease() {
+        return transportIdToRelease;
+    }
+
+    public void setTransportIdToRelease(Integer transportIdToRelease) {
+        this.transportIdToRelease = transportIdToRelease;
     }
 
     @Override

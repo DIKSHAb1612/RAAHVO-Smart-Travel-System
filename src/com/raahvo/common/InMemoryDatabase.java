@@ -9,6 +9,11 @@ import com.raahvo.member3.Sightseeing;
 import com.raahvo.member3.TravelPackage;
 import com.raahvo.member4.*;
 
+import java.io.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -169,5 +174,162 @@ public class InMemoryDatabase {
         userBookings.computeIfAbsent(1002, k -> new ArrayList<>()).add(sampleBooking);
 
         payments.add(new Payment(7001, 6001, "TXN-RAAHVO-98210384", "UPI", 9998.0, "SUCCESS"));
+        
+        // Load any offline persisted users
+        loadOfflineUsers();
+    }
+
+    /**
+     * Synchronizes users from MySQL database into InMemory store on startup.
+     * Guarantees that users registered in previous sessions can login seamlessly.
+     */
+    public synchronized void syncFromDatabase(DatabaseConnection dbConn) {
+        loadOfflineUsers();
+        if (dbConn == null || !dbConn.isSqlServerConnected()) return;
+        try (Connection conn = dbConn.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT user_id, name, email, phone, password_hash, role FROM Users;");
+             ResultSet rs = stmt.executeQuery()) {
+            int maxId = userIdGen.get();
+            while (rs.next()) {
+                int id = rs.getInt("user_id");
+                String name = rs.getString("name");
+                String email = rs.getString("email").trim().toLowerCase();
+                String phone = rs.getString("phone");
+                String password = rs.getString("password_hash");
+                String role = rs.getString("role");
+
+                User u;
+                if ("ADMIN".equalsIgnoreCase(role)) {
+                    u = new Admin(id, name, email, phone, password, "Operations", 5);
+                } else {
+                    u = new User(id, name, email, phone, password, role);
+                }
+                users.put(id, u);
+                registeredEmails.add(email);
+                if (id > maxId) {
+                    maxId = id;
+                }
+            }
+            userIdGen.set(maxId + 1);
+        } catch (SQLException e) {
+            // Ignore if DB connection is initializing
+        }
+
+        // Also sync saved bookings & passengers from MySQL so Booking History persists across restarts
+        List<Booking> loadedBookings = new ArrayList<>();
+        try (Connection conn = dbConn.getConnection();
+             PreparedStatement bStmt = conn.prepareStatement(
+                     "SELECT booking_id, booking_pnr, user_id, booking_type, travel_date, total_amount, discount_amount, final_payable, status FROM Bookings ORDER BY booking_id;");
+             ResultSet bRs = bStmt.executeQuery()) {
+            int maxBookingId = bookingIdGen.get();
+            while (bRs.next()) {
+                int bId = bRs.getInt("booking_id");
+                String pnr = bRs.getString("booking_pnr");
+                int uid = bRs.getInt("user_id");
+                String bType = bRs.getString("booking_type");
+                java.sql.Date sqlDate = bRs.getDate("travel_date");
+                LocalDate tDate = (sqlDate != null) ? sqlDate.toLocalDate() : LocalDate.now();
+                double totalAmt = bRs.getDouble("total_amount");
+                double discAmt = bRs.getDouble("discount_amount");
+                double finalAmt = bRs.getDouble("final_payable");
+                String status = bRs.getString("status");
+
+                if (!bookingsByPnr.containsKey(pnr)) {
+                    Booking b = new Booking(bId, pnr, uid, bType, tDate, totalAmt, discAmt, finalAmt, status);
+                    loadedBookings.add(b);
+                }
+                if (bId >= maxBookingId) {
+                    maxBookingId = bId + 1;
+                }
+            }
+            bookingIdGen.set(maxBookingId);
+        } catch (SQLException ignored) {
+        }
+
+        if (!loadedBookings.isEmpty()) {
+            try (Connection conn = dbConn.getConnection();
+                 PreparedStatement pStmt = conn.prepareStatement(
+                         "SELECT passenger_id, full_name, age, gender, seat_number, id_proof FROM Passengers WHERE booking_id = ?;")) {
+                for (Booking b : loadedBookings) {
+                    pStmt.setInt(1, b.getBookingId());
+                    try (ResultSet pRs = pStmt.executeQuery()) {
+                        while (pRs.next()) {
+                            b.addPassenger(new Passenger(
+                                    pRs.getInt("passenger_id"),
+                                    b.getBookingId(),
+                                    pRs.getString("full_name"),
+                                    pRs.getInt("age"),
+                                    pRs.getString("gender"),
+                                    pRs.getString("seat_number"),
+                                    pRs.getString("id_proof")
+                            ));
+                        }
+                    }
+                    bookingsByPnr.put(b.getBookingPnr(), b);
+                    userBookings.computeIfAbsent(b.getUserId(), k -> new ArrayList<>()).add(b);
+                }
+            } catch (SQLException ignored) {
+            }
+        }
+    }
+
+    /**
+     * Rewrites offline users file cleanly (used after registrations or profile/password updates)
+     */
+    public synchronized void saveOfflineUser(User u) {
+        rewriteOfflineUsers();
+    }
+
+    public synchronized void rewriteOfflineUsers() {
+        try {
+            File dir = new File("config");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, "registered_users.txt");
+            try (FileWriter fw = new FileWriter(f, false);
+                 BufferedWriter bw = new BufferedWriter(fw);
+                 PrintWriter out = new PrintWriter(bw)) {
+                for (User u : users.values()) {
+                    if (u.getUserId() > 1004) {
+                        out.println(u.getUserId() + "|" + u.getName() + "|" + u.getEmail().toLowerCase() + "|" + u.getPhone() + "|" + u.getPasswordHash() + "|" + u.getRole());
+                    }
+                }
+            }
+        } catch (IOException ignored) {}
+    }
+
+    /**
+     * Reads offline registered users from disk
+     */
+    public synchronized void loadOfflineUsers() {
+        File f = new File("config/registered_users.txt");
+        if (!f.exists()) f = new File("../config/registered_users.txt");
+        if (!f.exists()) return;
+        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+            String line;
+            int maxId = userIdGen.get();
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                String[] parts = line.split("\\|");
+                if (parts.length >= 6) {
+                    int id = Integer.parseInt(parts[0]);
+                    String name = parts[1];
+                    String email = parts[2].trim().toLowerCase();
+                    String phone = parts[3];
+                    String password = parts[4];
+                    String role = parts[5];
+                    User u;
+                    if ("ADMIN".equalsIgnoreCase(role)) {
+                        u = new Admin(id, name, email, phone, password, "Operations", 5);
+                    } else {
+                        u = new User(id, name, email, phone, password, role);
+                    }
+                    users.put(id, u);
+                    registeredEmails.add(email);
+                    if (id > maxId) maxId = id;
+                }
+            }
+            userIdGen.set(maxId + 1);
+        } catch (Exception ignored) {}
     }
 }
