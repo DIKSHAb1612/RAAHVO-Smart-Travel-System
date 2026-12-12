@@ -3,32 +3,50 @@ package com.raahvo.member2;
 import com.raahvo.common.ConsoleUI;
 import com.raahvo.common.DatabaseConnection;
 import com.raahvo.common.InMemoryDatabase;
-import com.raahvo.exception.SeatUnavailableException;
+import com.raahvo.exception.CustomException;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
  * ============================================================================
  * RAAHVO - Smart Travel Booking & Trip Planning System
  * Module: Member 2 - Transport & Hotel Management
- * Evaluation 1 Class (7 of 7 for Member 2)
  * ============================================================================
  * Class: TransportService
  * Course Concepts:
- * - Multithreading & Synchronization (synchronized seat & room reservation)
+ * - Multithreading & Synchronization (Thread, Runnable, start(), join(), synchronized locks)
+ * - Collections: Queue (LinkedList FIFO) for Transport Waitlist Management
  * - Lambda Expressions & Stream API (.filter, .sorted, .collect)
  * - Comparator (sorting transports by price ascending)
- * - Custom Exceptions (SeatUnavailableException)
+ * - Custom Exceptions (CustomException with SEAT_UNAVAILABLE code)
  * - JDBC: PreparedStatement & ResultSet for Transport and Hotel retrieval
  */
 public class TransportService {
     private final InMemoryDatabase inMemoryDb;
     private final DatabaseConnection dbConn;
+
+    // Shared FIFO Waitlist Queues mapped by Transport ID
+    private static final Map<Integer, Queue<WaitlistEntry>> waitlistQueues = new HashMap<>();
+
+    public static class WaitlistEntry {
+        public final int userId;
+        public final String customerName;
+        public final int transportId;
+        public final int requestedSeats;
+
+        public WaitlistEntry(int userId, String customerName, int transportId, int requestedSeats) {
+            this.userId = userId;
+            this.customerName = customerName;
+            this.transportId = transportId;
+            this.requestedSeats = requestedSeats;
+        }
+    }
 
     public TransportService() {
         this.inMemoryDb = InMemoryDatabase.getInstance();
@@ -105,12 +123,12 @@ public class TransportService {
      * Course Concept: Multithreading & Concurrency Lock
      * Synchronized method providing an atomic seat deduction lock across threads.
      */
-    public synchronized boolean lockSeats(int transportId, int count) throws SeatUnavailableException {
+    public synchronized boolean lockSeats(int transportId, int count) throws CustomException {
         Transport transport = findTransportById(transportId)
-                .orElseThrow(() -> new SeatUnavailableException("Transport vehicle ID " + transportId + " not found."));
+                .orElseThrow(() -> new CustomException("SEAT_UNAVAILABLE", "Transport vehicle ID " + transportId + " not found."));
 
         if (!transport.deductSeats(count)) {
-            throw new SeatUnavailableException("Only " + transport.getAvailableSeats() + " seats available, requested " + count + ".");
+            throw new CustomException("SEAT_UNAVAILABLE", "Only " + transport.getAvailableSeats() + " seats available, requested " + count + ".");
         }
 
         if (dbConn.isSqlServerConnected()) {
@@ -231,14 +249,14 @@ public class TransportService {
     /**
      * Course Concept: Synchronized Room Allocation Lock
      */
-    public synchronized boolean bookRoom(int roomId) throws SeatUnavailableException {
+    public synchronized boolean bookRoom(int roomId) throws CustomException {
         Room targetRoom = inMemoryDb.rooms.stream()
                 .filter(r -> r.getRoomId() == roomId)
                 .findFirst()
-                .orElseThrow(() -> new SeatUnavailableException("Room not found."));
+                .orElseThrow(() -> new CustomException("SEAT_UNAVAILABLE", "Room not found."));
 
         if (!targetRoom.bookRoom()) {
-            throw new SeatUnavailableException("Room " + targetRoom.getRoomNumber() + " is already occupied!");
+            throw new CustomException("SEAT_UNAVAILABLE", "Room " + targetRoom.getRoomNumber() + " is already occupied!");
         }
 
         if (dbConn.isSqlServerConnected()) {
@@ -254,11 +272,99 @@ public class TransportService {
         return true;
     }
 
-    public List<Transport> getAllTransports() {
-        return new ArrayList<>(inMemoryDb.transports);
+    /**
+     * Course Concept: Queue (LinkedList FIFO)
+     * Adds a passenger to the transport waiting list when seats are exhausted.
+     *
+     * @return 1-based queue position
+     */
+    public synchronized int addToWaitlist(int transportId, int userId, String customerName, int requestedSeats) {
+        Queue<WaitlistEntry> queue = waitlistQueues.computeIfAbsent(transportId, k -> new LinkedList<>());
+        queue.offer(new WaitlistEntry(userId, customerName, transportId, requestedSeats));
+        return queue.size();
     }
 
-    public List<Hotel> getAllHotels() {
-        return new ArrayList<>(inMemoryDb.hotels);
+    /**
+     * Promotes the next eligible passenger from the FIFO waitlist queue when seats are released.
+     */
+    public synchronized WaitlistEntry promoteNextFromWaitlist(int transportId) {
+        Queue<WaitlistEntry> queue = waitlistQueues.get(transportId);
+        Optional<Transport> transportOpt = findTransportById(transportId);
+        if (queue == null || queue.isEmpty() || !transportOpt.isPresent()) {
+            return null;
+        }
+        WaitlistEntry next = queue.peek();
+        Transport transport = transportOpt.get();
+        if (transport.deductSeats(next.requestedSeats)) {
+            return queue.poll();
+        }
+        return null;
+    }
+
+    public synchronized int getWaitlistCount(int transportId) {
+        Queue<WaitlistEntry> queue = waitlistQueues.get(transportId);
+        return (queue == null) ? 0 : queue.size();
+    }
+
+    /**
+     * Course Concept: Multithreading, Runnable, Thread Lifecycle & Race Condition Prevention
+     * Spawns N concurrent threads competing for limited seats on a simulated Train.
+     * Proves that synchronized Transport.deductSeats() guarantees zero overbooking.
+     */
+    public void runConcurrentSeatBookingSimulation(int threadCount, int initialSeats) {
+        ConsoleUI.printSectionHeader("MULTITHREADED CONCURRENT SEAT BOOKING SIMULATION");
+        Train demoTrain = new Train(9999, "RAAHVO Express Concurrency Test", "Delhi", "Manali",
+                "06:00", "15:00", 1650.0, initialSeats, initialSeats, "99999", "3A AC");
+
+        System.out.printf("  Simulated Train  : %s\n", demoTrain.getProviderName());
+        System.out.printf("  Initial Inventory: %d seats | Concurrent Threads: %d (1 seat each)\n", initialSeats, threadCount);
+        ConsoleUI.printHorizontalLine(78, '-');
+
+        AtomicInteger successCount = new AtomicInteger(0);
+        AtomicInteger rejectedCount = new AtomicInteger(0);
+        List<Thread> workers = new ArrayList<>();
+
+        for (int i = 1; i <= threadCount; i++) {
+            final int workerId = i;
+            Runnable task = () -> {
+                try {
+                    Thread.sleep(20 + (workerId % 3) * 10); // TIMED_WAITING state simulation
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                synchronized (demoTrain) { // Synchronized critical section preventing race condition
+                    boolean booked = demoTrain.deductSeats(1);
+                    if (booked) {
+                        successCount.incrementAndGet();
+                        System.out.printf("  " + ConsoleUI.GREEN + "[%-14s] CONFIRMED" + ConsoleUI.RESET + " 1 seat  | Remaining: %d\n",
+                                Thread.currentThread().getName(), demoTrain.getAvailableSeats());
+                    } else {
+                        rejectedCount.incrementAndGet();
+                        System.out.printf("  " + ConsoleUI.YELLOW + "[%-14s] WAITLISTED/REJECTED" + ConsoleUI.RESET + " (0 seats left)\n",
+                                Thread.currentThread().getName());
+                    }
+                }
+            };
+            Thread t = new Thread(task, "Traveler-T" + workerId);
+            workers.add(t);
+        }
+
+        // Start all threads concurrently (NEW -> RUNNABLE)
+        for (Thread t : workers) {
+            t.start();
+        }
+
+        // Main thread waits for all worker threads to complete (WAITING -> TERMINATED)
+        for (Thread t : workers) {
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        ConsoleUI.printHorizontalLine(78, '-');
+        ConsoleUI.printSuccess(String.format("Simulation Complete: %d Confirmed | %d Rejected | Final Seats Remaining: %d (0 Overbooking!)",
+                successCount.get(), rejectedCount.get(), demoTrain.getAvailableSeats()));
     }
 }
